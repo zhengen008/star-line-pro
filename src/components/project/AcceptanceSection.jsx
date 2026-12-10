@@ -7,7 +7,13 @@ import { ClipboardCheck, RefreshCw, Loader2, X } from 'lucide-react';
 import { api } from '@/api/client';
 import { useAuth } from '@/lib/AuthContext';
 import { ensureAcceptancePeriods, regenerateAcceptancePeriods } from '@/lib/projectAcceptance';
-import { resolveAcceptanceCycle } from '@/lib/acceptancePeriods';
+import { createApprovalWithSteps } from '@/lib/createApprovalWithSteps';
+import {
+  resolveAcceptanceCycle,
+  isCollectionOverdue,
+  validateAcceptanceInvoiceRequest,
+  invoiceUiStatus,
+} from '@/lib/acceptancePeriods';
 import { cn } from '@/lib/utils';
 import {
   formModalOverlayClass,
@@ -29,55 +35,92 @@ const money = (v) => (v === null || v === undefined || v === '' ? '-' : `¥${Num
 const numOrNull = (v) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
 const today = () => new Date().toLocaleDateString('sv-SE');
 
-function RegisterDialog({ row, project, onClose }) {
+function RegisterDialog({ row, project, approval, onClose }) {
   const qc = useQueryClient();
-  const { currentUserName } = useAuth();
+  const { currentUserName, currentEmployee } = useAuth();
+  const uiStatus = invoiceUiStatus(row, approval);
   const [form, setForm] = useState({
     status: row.status || '待验收',
     accepted_amount: row.accepted_amount ?? row.planned_amount ?? '',
     accepted_date: row.accepted_date || '',
-    invoice_status: row.invoice_status || '未开票',
-    invoice_amount: row.invoice_amount ?? '',
-    invoice_date: row.invoice_date || '',
+    requestInvoice: false,
+    invoice_type: '',
+    invoice_amount_request: row.invoice_amount ?? row.accepted_amount ?? row.planned_amount ?? '',
     received_amount: row.received_amount ?? '',
     received_date: row.received_date || '',
+    expected_received_date: row.expected_received_date || '',
     remark: row.remark || '',
   });
   const f = (k, v) => setForm((p) => ({ ...p, [k]: v }));
 
   const setStatus = (v) => setForm((p) => ({ ...p, status: v, accepted_date: v === '已验收' && !p.accepted_date ? today() : p.accepted_date }));
-  const setInvoiceStatus = (v) => setForm((p) => ({
+  const setRequestInvoice = (checked) => setForm((p) => ({
     ...p,
-    invoice_status: v,
-    invoice_amount: v === '已开票' && p.invoice_amount === '' ? p.accepted_amount : p.invoice_amount,
-    invoice_date: v === '已开票' && !p.invoice_date ? today() : p.invoice_date,
+    requestInvoice: checked,
+    invoice_amount_request: p.invoice_amount_request === '' || p.invoice_amount_request == null
+      ? p.accepted_amount
+      : p.invoice_amount_request,
   }));
 
   const saveMut = useMutation({
     mutationFn: async () => {
+      const check = validateAcceptanceInvoiceRequest({
+        status: form.status,
+        acceptedAmount: form.accepted_amount,
+        requestInvoice: form.requestInvoice,
+        invoiceType: form.invoice_type,
+        invoiceAmount: form.invoice_amount_request,
+        pendingApproval: uiStatus === '审批中',
+      });
+      if (!check.ok) throw new Error(check.error);
       const data = {
         status: form.status,
         accepted_amount: form.status === '已验收' ? numOrNull(form.accepted_amount) : null,
         accepted_date: form.status === '已验收' ? form.accepted_date || null : null,
-        invoice_status: form.invoice_status,
-        invoice_amount: form.invoice_status === '已开票' ? numOrNull(form.invoice_amount) : null,
-        invoice_date: form.invoice_status === '已开票' ? form.invoice_date || null : null,
         received_amount: numOrNull(form.received_amount),
         received_date: form.received_date || null,
+        expected_received_date: form.expected_received_date || null,
         remark: form.remark || null,
       };
       await api.entities.ProjectAcceptance.update(row.id, data);
       await api.entities.ProjectLog.create({
         project_id: project.id,
         action: '验收登记',
-        detail: `「${row.period_label}」${data.status}${data.accepted_amount != null ? ` ${money(data.accepted_amount)}` : ''}；${data.invoice_status}${data.invoice_amount != null ? ` ${money(data.invoice_amount)}` : ''}；回款 ${money(data.received_amount ?? 0)}`,
+        detail: `「${row.period_label}」${data.status}${data.accepted_amount != null ? ` ${money(data.accepted_amount)}` : ''}；回款 ${money(data.received_amount ?? 0)}${data.expected_received_date ? `；预计回款 ${data.expected_received_date}` : ''}`,
         operator: currentUserName,
       });
+      if (!form.requestInvoice) return;
+      const amount = Number(form.invoice_amount_request);
+      const approval = await createApprovalWithSteps({
+        title: `开票申请-${project.name}-${row.period_label}`,
+        type: 'invoice',
+        type_label: '开票申请',
+        applicant: currentUserName,
+        dept: currentEmployee?.department || '',
+        fields: JSON.stringify({
+          期次: row.period_label,
+          发票类型: form.invoice_type,
+          含税金额: amount,
+          收款阶段: row.period_label,
+          客户信息: project.customer || '',
+          acceptance_id: row.id,
+        }),
+        amount,
+        direction: '收入',
+        project_id: project.id,
+        project_name: project.name,
+        cc_list: [],
+      });
+      await api.entities.ProjectAcceptance.update(row.id, approval.status === '已通过'
+        ? { invoice_approval_id: approval.id, invoice_status: '已开票', invoice_amount: amount, invoice_date: today() }
+        : { invoice_approval_id: approval.id });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['project-acceptances', project.id] });
       qc.invalidateQueries({ queryKey: ['all-acceptances'] });
+      qc.invalidateQueries({ queryKey: ['all-approvals'] });
       qc.invalidateQueries({ queryKey: ['project-logs', project.id] });
+      qc.invalidateQueries({ queryKey: ['overdue-acceptances'] });
       onClose();
     },
   });
@@ -111,23 +154,33 @@ function RegisterDialog({ row, project, onClose }) {
               <input type="date" value={form.accepted_date} disabled={form.status !== '已验收'}
                 onChange={(e) => f('accepted_date', e.target.value)} className={cn(formInputClass, 'disabled:opacity-50')} />
             </div>
-            <div>
+            <div className="col-span-3">
               <label className={formLabelClass}>发票</label>
-              <select value={form.invoice_status} onChange={(e) => setInvoiceStatus(e.target.value)} className={formSelectClass}>
-                <option>未开票</option>
-                <option>已开票</option>
-              </select>
+              {uiStatus === '已开票' && <p className="text-xs text-green-700">已开票 {money(row.invoice_amount)} · {row.invoice_date || ''}</p>}
+              {uiStatus === '审批中' && <p className="text-xs text-amber-700">开票审批中，通过后才会记为已开票</p>}
+              {uiStatus === '未开票' && (
+                <label className="flex items-center gap-2 text-xs mt-1">
+                  <input type="checkbox" checked={form.requestInvoice} onChange={(e) => setRequestInvoice(e.target.checked)} />
+                  同时申请开票（提交后走开票审批）
+                </label>
+              )}
             </div>
-            <div>
-              <label className={formLabelClass}>开票金额（元）</label>
-              <input type="number" value={form.invoice_amount} disabled={form.invoice_status !== '已开票'}
-                onChange={(e) => f('invoice_amount', e.target.value)} className={cn(formInputClass, 'disabled:opacity-50')} />
-            </div>
-            <div>
-              <label className={formLabelClass}>开票日期</label>
-              <input type="date" value={form.invoice_date} disabled={form.invoice_status !== '已开票'}
-                onChange={(e) => f('invoice_date', e.target.value)} className={cn(formInputClass, 'disabled:opacity-50')} />
-            </div>
+            {uiStatus === '未开票' && form.requestInvoice && (
+              <>
+                <div>
+                  <label className={formLabelClass}>发票类型</label>
+                  <select value={form.invoice_type} onChange={(e) => f('invoice_type', e.target.value)} className={formSelectClass}>
+                    <option value="">请选择</option>
+                    <option>普票</option>
+                    <option>专票</option>
+                  </select>
+                </div>
+                <div className="col-span-2">
+                  <label className={formLabelClass}>开票金额（元）</label>
+                  <input type="number" value={form.invoice_amount_request} onChange={(e) => f('invoice_amount_request', e.target.value)} className={formInputClass} />
+                </div>
+              </>
+            )}
             <div className="col-span-2">
               <label className={formLabelClass}>已回款金额（元）</label>
               <input type="number" value={form.received_amount} onChange={(e) => f('received_amount', e.target.value)} className={formInputClass} />
@@ -135,6 +188,10 @@ function RegisterDialog({ row, project, onClose }) {
             <div>
               <label className={formLabelClass}>回款日期</label>
               <input type="date" value={form.received_date} onChange={(e) => f('received_date', e.target.value)} className={formInputClass} />
+            </div>
+            <div className="col-span-3">
+              <label className={formLabelClass}>预计回款日</label>
+              <input type="date" value={form.expected_received_date} onChange={(e) => f('expected_received_date', e.target.value)} className={formInputClass} />
             </div>
           </div>
           <div>
@@ -156,7 +213,7 @@ function RegisterDialog({ row, project, onClose }) {
   );
 }
 
-export default function AcceptanceSection({ project, acceptances, canManage }) {
+export default function AcceptanceSection({ project, acceptances, canManage, approvals = [] }) {
   const qc = useQueryClient();
   const { currentUserName } = useAuth();
   const [editing, setEditing] = useState(null);
@@ -228,13 +285,18 @@ export default function AcceptanceSection({ project, acceptances, canManage }) {
                 <th className="py-2 text-center">发票</th>
                 <th className="py-2 text-right">开票金额</th>
                 <th className="py-2 text-right">回款金额</th>
+                <th className="py-2 text-left pl-3">预计回款</th>
                 <th className="py-2 text-left pl-3">备注</th>
               </tr>
             </thead>
             <tbody>
-              {acceptances.map((r) => (
+              {acceptances.map((r) => {
+                const approval = approvals.find((a) => a.id === r.invoice_approval_id);
+                const uiStatus = invoiceUiStatus(r, approval);
+                const overdue = isCollectionOverdue(r, today());
+                return (
                 <tr key={r.id} onClick={() => canManage && setEditing(r)}
-                  className={cn('border-b border-border/30', canManage && 'hover:bg-secondary/20 cursor-pointer')}>
+                  className={cn('border-b border-border/30', canManage && 'hover:bg-secondary/20 cursor-pointer', overdue && 'bg-red-50/70')}>
                   <td className="py-2 font-medium whitespace-nowrap">{r.period_label}</td>
                   <td className="py-2 text-muted-foreground whitespace-nowrap">{r.period_start} ~ {r.period_end}</td>
                   <td className="py-2 text-right">{money(r.planned_amount)}</td>
@@ -243,20 +305,32 @@ export default function AcceptanceSection({ project, acceptances, canManage }) {
                   </td>
                   <td className="py-2 text-right font-medium">{r.status === '已验收' ? money(r.accepted_amount) : '-'}</td>
                   <td className="py-2 text-center">
-                    <span className={cn('px-1.5 py-0.5 rounded-full text-[10px]', r.invoice_status === '已开票' ? 'bg-green-100 text-green-700' : 'bg-secondary text-muted-foreground')}>{r.invoice_status}</span>
+                    <span className={cn('px-1.5 py-0.5 rounded-full text-[10px]', uiStatus === '已开票' ? 'bg-green-100 text-green-700' : uiStatus === '审批中' ? 'bg-amber-100 text-amber-700' : 'bg-secondary text-muted-foreground')}>{uiStatus === '审批中' ? '开票审批中' : uiStatus}</span>
                   </td>
                   <td className="py-2 text-right">{r.invoice_status === '已开票' ? money(r.invoice_amount) : '-'}</td>
                   <td className="py-2 text-right font-medium text-green-700">{money(r.received_amount)}</td>
+                  <td className="py-2 pl-3 whitespace-nowrap">
+                    <div>{r.expected_received_date || '-'}</div>
+                    {overdue && <div className="text-[10px] text-red-600 font-medium">项目超过回款日期，未收到回款！</div>}
+                  </td>
                   <td className="py-2 pl-3 max-w-[160px] truncate text-muted-foreground" title={r.remark || ''}>{r.remark || '-'}</td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           {canManage && <p className="mt-2 text-[10px] text-muted-foreground">点击任一期次登记验收、开票与回款</p>}
         </div>
       )}
 
-      {editing && <RegisterDialog row={editing} project={project} onClose={() => setEditing(null)} />}
+      {editing && (
+        <RegisterDialog
+          row={editing}
+          project={project}
+          approval={approvals.find((a) => a.id === editing.invoice_approval_id)}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </div>
   );
 }

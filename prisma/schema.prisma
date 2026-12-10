@@ -462,6 +462,8 @@ model ProjectAcceptance {
   invoice_status   String   @default("未开票") // 未开票|已开票
   invoice_amount   Decimal? @db.Decimal(14, 2)
   invoice_date     String?
+  expected_received_date String?
+  invoice_approval_id    String?
   received_amount  Decimal? @db.Decimal(14, 2)
   received_date    String?
   remark           String?  @db.Text

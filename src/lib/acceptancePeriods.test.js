@@ -4,6 +4,10 @@ import {
   resolveAcceptanceCycle,
   buildAcceptancePeriods,
   summarizeAcceptances,
+  isCollectionOverdue,
+  listOverdueCollections,
+  validateAcceptanceInvoiceRequest,
+  invoiceUiStatus,
 } from './acceptancePeriods.js';
 
 describe('resolveAcceptanceCycle', () => {
@@ -24,47 +28,62 @@ describe('resolveAcceptanceCycle', () => {
 });
 
 describe('buildAcceptancePeriods', () => {
-  it('splits monthly across years and clips first/last period', () => {
+  it('keeps one contract year as a single period', () => {
     const rows = buildAcceptancePeriods({
-      startDate: '2026-11-15', endDate: '2027-01-10', paymentMethod: '月付', contractAmount: 300,
+      startDate: '2026-08-20', endDate: '2027-08-19', paymentMethod: '年付', contractAmount: 120000,
     });
     assert.deepEqual(rows, [
-      { seq: 1, period_label: '2026年11月', period_start: '2026-11-15', period_end: '2026-11-30', planned_amount: 100 },
-      { seq: 2, period_label: '2026年12月', period_start: '2026-12-01', period_end: '2026-12-31', planned_amount: 100 },
-      { seq: 3, period_label: '2027年1月', period_start: '2027-01-01', period_end: '2027-01-10', planned_amount: 100 },
+      { seq: 1, period_label: '第1期', period_start: '2026-08-20', period_end: '2027-08-19', planned_amount: 120000 },
     ]);
   });
 
-  it('splits by calendar quarter', () => {
+  it('clips the last partial year to the project end', () => {
     const rows = buildAcceptancePeriods({
-      startDate: '2026-02-01', endDate: '2026-12-31', paymentMethod: '季付', contractAmount: 0,
+      startDate: '2026-08-20', endDate: '2028-03-01', paymentMethod: '年付', contractAmount: 0,
     });
     assert.deepEqual(rows.map((r) => [r.period_label, r.period_start, r.period_end]), [
-      ['2026 Q1', '2026-02-01', '2026-03-31'],
-      ['2026 Q2', '2026-04-01', '2026-06-30'],
-      ['2026 Q3', '2026-07-01', '2026-09-30'],
-      ['2026 Q4', '2026-10-01', '2026-12-31'],
+      ['第1期', '2026-08-20', '2027-08-19'],
+      ['第2期', '2027-08-20', '2028-03-01'],
     ]);
   });
 
-  it('splits by half year', () => {
+  it('rolls quarters forward from the start day', () => {
     const rows = buildAcceptancePeriods({
-      startDate: '2026-03-01', endDate: '2027-02-28', paymentMethod: '半年付', contractAmount: 0,
+      startDate: '2026-08-20', endDate: '2027-05-19', paymentMethod: '季付', contractAmount: 0,
     });
     assert.deepEqual(rows.map((r) => [r.period_label, r.period_start, r.period_end]), [
-      ['2026上半年', '2026-03-01', '2026-06-30'],
-      ['2026下半年', '2026-07-01', '2026-12-31'],
-      ['2027上半年', '2027-01-01', '2027-02-28'],
+      ['第1期', '2026-08-20', '2026-11-19'],
+      ['第2期', '2026-11-20', '2027-02-19'],
+      ['第3期', '2027-02-20', '2027-05-19'],
     ]);
   });
 
-  it('splits by year', () => {
+  it('rolls half years forward from the start day', () => {
     const rows = buildAcceptancePeriods({
-      startDate: '2026-06-01', endDate: '2027-05-31', paymentMethod: '年付', contractAmount: 0,
+      startDate: '2026-08-20', endDate: '2027-08-19', paymentMethod: '半年付', contractAmount: 0,
     });
     assert.deepEqual(rows.map((r) => [r.period_label, r.period_start, r.period_end]), [
-      ['2026年度', '2026-06-01', '2026-12-31'],
-      ['2027年度', '2027-01-01', '2027-05-31'],
+      ['第1期', '2026-08-20', '2027-02-19'],
+      ['第2期', '2027-02-20', '2027-08-19'],
+    ]);
+  });
+
+  it('rolls months forward and clamps a missing day', () => {
+    const rows = buildAcceptancePeriods({
+      startDate: '2026-01-31', endDate: '2026-03-30', paymentMethod: '月付', contractAmount: 200,
+    });
+    assert.deepEqual(rows.map((r) => [r.period_label, r.period_start, r.period_end, r.planned_amount]), [
+      ['第1期', '2026-01-31', '2026-02-27', 100],
+      ['第2期', '2026-02-28', '2026-03-30', 100],
+    ]);
+  });
+
+  it('clamps a leap-day anniversary to the last day of February', () => {
+    const rows = buildAcceptancePeriods({
+      startDate: '2024-02-29', endDate: '2025-02-27', paymentMethod: '年付', contractAmount: 0,
+    });
+    assert.deepEqual(rows.map((r) => [r.period_start, r.period_end]), [
+      ['2024-02-29', '2025-02-27'],
     ]);
   });
 
@@ -81,7 +100,11 @@ describe('buildAcceptancePeriods', () => {
     const rows = buildAcceptancePeriods({
       startDate: '2026-01-01', endDate: '2026-03-31', paymentMethod: '月付', contractAmount: 100,
     });
-    assert.deepEqual(rows.map((r) => r.planned_amount), [33.33, 33.33, 33.34]);
+    assert.deepEqual(rows.map((r) => [r.period_start, r.period_end, r.planned_amount]), [
+      ['2026-01-01', '2026-01-31', 33.33],
+      ['2026-02-01', '2026-02-28', 33.33],
+      ['2026-03-01', '2026-03-31', 33.34],
+    ]);
   });
 
   it('returns empty for missing or inverted dates', () => {
@@ -119,5 +142,80 @@ describe('summarizeAcceptances', () => {
   it('handles empty input', () => {
     assert.equal(summarizeAcceptances([]).totalPeriods, 0);
     assert.equal(summarizeAcceptances(undefined).acceptedAmount, 0);
+  });
+});
+
+const acceptedInvoiced = {
+  status: '已验收',
+  invoice_status: '已开票',
+  expected_received_date: '2026-08-19',
+  received_amount: 0,
+};
+
+describe('isCollectionOverdue', () => {
+  it('warns only after the expected date when accepted, invoiced, and unpaid', () => {
+    assert.equal(isCollectionOverdue(acceptedInvoiced, '2026-08-20'), true);
+    assert.equal(isCollectionOverdue(acceptedInvoiced, '2026-08-19'), false);
+  });
+
+  it('stays quiet when payment exists or the period is not fully invoiced', () => {
+    assert.equal(isCollectionOverdue({ ...acceptedInvoiced, received_amount: 1 }, '2026-08-20'), false);
+    assert.equal(isCollectionOverdue({ ...acceptedInvoiced, received_amount: null }, '2026-08-20'), true);
+    assert.equal(isCollectionOverdue({ ...acceptedInvoiced, invoice_status: '未开票' }, '2026-08-20'), false);
+    assert.equal(isCollectionOverdue({ ...acceptedInvoiced, status: '待验收' }, '2026-08-20'), false);
+    assert.equal(isCollectionOverdue({ ...acceptedInvoiced, expected_received_date: '' }, '2026-08-20'), false);
+  });
+});
+
+describe('listOverdueCollections', () => {
+  const projects = [
+    { id: 'p1', name: '甲项目', manager: '郑晓恩' },
+    { id: 'p2', name: '乙项目', manager: '刘亚杰', is_deleted: true },
+    { id: 'p3', name: '丙项目', manager: '刘亚杰' },
+  ];
+  const rows = [
+    { ...acceptedInvoiced, id: 'a1', project_id: 'p1', period_label: '第1期' },
+    { ...acceptedInvoiced, id: 'a2', project_id: 'p2', period_label: '第1期' },
+    { ...acceptedInvoiced, id: 'a3', project_id: 'p3', period_label: '第2期', expected_received_date: '2026-09-01' },
+  ];
+
+  it('shows each overdue period to an admin and hides deleted projects', () => {
+    const items = listOverdueCollections(projects, rows, { today: '2026-09-02', userName: '刘亚杰', isAdmin: true });
+    assert.deepEqual(items.map((x) => x.acceptanceId), ['a1', 'a3']);
+    assert.equal(items[0].message, '项目超过回款日期，未收到回款！');
+    assert.equal(items[0].projectName, '甲项目');
+  });
+
+  it('limits a non-admin to projects they manage', () => {
+    const items = listOverdueCollections(projects, rows, { today: '2026-09-02', userName: '郑晓恩', isAdmin: false });
+    assert.deepEqual(items.map((x) => x.projectId), ['p1']);
+  });
+});
+
+describe('validateAcceptanceInvoiceRequest', () => {
+  const ready = {
+    status: '已验收', acceptedAmount: 100, requestInvoice: true, invoiceType: '专票', invoiceAmount: 100, pendingApproval: false,
+  };
+
+  it('allows a complete request and skips validation when not requesting an invoice', () => {
+    assert.deepEqual(validateAcceptanceInvoiceRequest(ready), { ok: true });
+    assert.deepEqual(validateAcceptanceInvoiceRequest({ ...ready, requestInvoice: false, status: '待验收' }), { ok: true });
+  });
+
+  it('rejects an invoice request that is not ready', () => {
+    assert.equal(validateAcceptanceInvoiceRequest({ ...ready, pendingApproval: true }).error, '开票审批进行中，不能再次申请');
+    assert.equal(validateAcceptanceInvoiceRequest({ ...ready, status: '待验收' }).error, '未验收不能申请开票');
+    assert.equal(validateAcceptanceInvoiceRequest({ ...ready, acceptedAmount: 0 }).error, '请填写大于 0 的验收金额');
+    assert.equal(validateAcceptanceInvoiceRequest({ ...ready, invoiceType: '' }).error, '请选择发票类型');
+    assert.equal(validateAcceptanceInvoiceRequest({ ...ready, invoiceAmount: 0 }).error, '请填写开票金额');
+  });
+});
+
+describe('invoiceUiStatus', () => {
+  it('prefers invoiced, then a pending approval, otherwise uninvoiced', () => {
+    assert.equal(invoiceUiStatus({ invoice_status: '已开票' }, { status: '待审核' }), '已开票');
+    assert.equal(invoiceUiStatus({ invoice_status: '未开票' }, { status: '审核中' }), '审批中');
+    assert.equal(invoiceUiStatus({ invoice_status: '未开票' }, { status: '已拒绝' }), '未开票');
+    assert.equal(invoiceUiStatus({ invoice_status: '未开票' }, null), '未开票');
   });
 });

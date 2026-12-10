@@ -9,7 +9,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { api } from '@/api/client';
 import { useAuth } from '@/lib/AuthContext';
-import { Bell, ClipboardCheck, FolderKanban, Megaphone, Inbox, Award, CheckCheck, X } from 'lucide-react';
+import { Bell, ClipboardCheck, FolderKanban, Megaphone, Inbox, Award, CheckCheck, X, AlertCircle } from 'lucide-react';
+import { listOverdueCollections } from '@/lib/acceptancePeriods';
 
 // 业务通知（进「待我处理」）
 const TODO_NOTIF_TYPES = ['approval_pending', 'approval_result', 'approval_cc', 'project_status', 'bid_won'];
@@ -22,6 +23,7 @@ const TYPE_ICONS = {
   approval_cc: ClipboardCheck,
   project_status: FolderKanban,
   bid_won: Award,
+  overdue: AlertCircle,
   notice: Megaphone,
   system: Bell,
 };
@@ -32,6 +34,7 @@ const TYPE_COLORS = {
   approval_cc: 'bg-blue-100 text-blue-700',
   project_status: 'bg-purple-100 text-purple-700',
   bid_won: 'bg-orange-100 text-orange-700',
+  overdue: 'bg-red-100 text-red-700',
   notice: 'bg-orange-100 text-orange-700',
   system: 'bg-gray-100 text-gray-700',
 };
@@ -58,6 +61,17 @@ export default function MyNotificationsWidget() {
   const { data: notifications = [], isLoading } = useQuery({
     queryKey: ['my-notifications-widget', currentUserName],
     queryFn: () => api.entities.Notification.filter({ recipient: currentUserName, is_archived: false }, '-created_date', 50),
+    enabled: !!currentUserName,
+  });
+
+  const { data: overdueProjects = [] } = useQuery({
+    queryKey: ['overdue-projects'],
+    queryFn: () => api.entities.Project.list('-created_date', 500),
+    enabled: !!currentUserName,
+  });
+  const { data: overdueAcceptances = [] } = useQuery({
+    queryKey: ['overdue-acceptances'],
+    queryFn: () => api.entities.ProjectAcceptance.list('seq', 2000),
     enabled: !!currentUserName,
   });
 
@@ -121,7 +135,20 @@ export default function MyNotificationsWidget() {
       onClick: () => navigate(`/approvals?id=${a.id}`),
     }));
 
-  const todoItems = [...bizTodos, ...approvalTodos];
+  const overdueTodos = listOverdueCollections(overdueProjects, overdueAcceptances, {
+    today: new Date().toLocaleDateString('sv-SE'),
+    userName: currentUserName,
+    isAdmin: myRole === '管理员',
+  }).map((item) => ({
+    kind: 'overdue',
+    key: `overdue-${item.acceptanceId}`,
+    title: item.projectName,
+    sub: `${item.periodLabel} · ${item.message}`,
+    time: item.expectedDate,
+    onClick: () => navigate(`/projects/${item.projectId}`),
+  }));
+
+  const todoItems = [...overdueTodos, ...bizTodos, ...approvalTodos];
 
   // —— 系统通知（仅公告/系统）——
   const sysNotifs = notifications.filter(n => SYS_NOTIF_TYPES.includes(n.type));
@@ -173,7 +200,7 @@ export default function MyNotificationsWidget() {
             </div>
           ) : (
             <div className="space-y-1">
-              {todoItems.slice(0, 6).map(item => {
+              {todoItems.slice(0, Math.max(6, overdueTodos.length)).map(item => {
                 const Icon = item.kind === 'approval' ? ClipboardCheck : (TYPE_ICONS[item.kind] || Bell);
                 const color = item.kind === 'approval' ? 'bg-yellow-100 text-yellow-700' : (TYPE_COLORS[item.kind] || TYPE_COLORS.system);
                 return (

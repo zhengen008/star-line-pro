@@ -228,6 +228,8 @@ export default function ProjectDetail() {
       qc.invalidateQueries({ queryKey: ['execution-sheets', id] });
       qc.invalidateQueries({ queryKey: ['execution-items', id] });
       qc.invalidateQueries({ queryKey: ['project-acceptances', id] });
+      qc.invalidateQueries({ queryKey: ['all-acceptances'] });
+      qc.invalidateQueries({ queryKey: ['overdue-acceptances'] });
       setSelectedApproval(null);
     } catch (e) {
       console.error('applyApprovalDecision failed:', e);
@@ -389,7 +391,7 @@ export default function ProjectDetail() {
       {/* 验收与回款 — 立项通过后可登记 */}
       {!isPendingInitiation && !isPendingApproval && (
         <div className="mb-4">
-          <AcceptanceSection project={project} acceptances={acceptances} canManage={canManageAcceptance} />
+          <AcceptanceSection project={project} acceptances={acceptances} canManage={canManageAcceptance} approvals={approvals} />
         </div>
       )}
 
@@ -451,6 +453,7 @@ export default function ProjectDetail() {
           items={financeApprovals.filter(a => a.direction === '收入')}
           finalTotal={finance.finalIncome}
           pendingTotal={finance.pendingIncome}
+          onOpen={setSelectedApproval}
         />
 
         {/* 支出明细 */}
@@ -645,7 +648,7 @@ function FinanceCard({ icon: Icon, color, label, value, sub }) {
   );
 }
 
-function FinanceList({ title, direction, icon: Icon, tone, items, finalTotal, pendingTotal }) {
+function FinanceList({ title, direction, icon: Icon, tone, items, finalTotal, pendingTotal, onOpen }) {
   const toneMap = {
     green: { text: 'text-green-600', bg: 'bg-green-50', border: 'border-green-100' },
     red: { text: 'text-red-600', bg: 'bg-red-50', border: 'border-red-100' },
@@ -677,8 +680,15 @@ function FinanceList({ title, direction, icon: Icon, tone, items, finalTotal, pe
         <div className="space-y-2 max-h-[400px] overflow-auto pr-1 flex-1">
           {items.map(a => {
             const counted = a.status === '已通过' || a.status === '已付款';
+            let steps = [];
+            try { steps = JSON.parse(a.steps || '[]'); } catch { /* ignore */ }
             return (
-              <div key={a.id} className={`p-2.5 rounded-lg border ${counted ? 'bg-white border-border/50' : 'bg-yellow-50/50 border-yellow-200'}`}>
+              <button
+                type="button"
+                key={a.id}
+                onClick={() => onOpen?.(a)}
+                className={`w-full text-left p-2.5 rounded-lg border ${counted ? 'bg-white border-border/50' : 'bg-yellow-50/50 border-yellow-200'}`}
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-medium text-foreground truncate">{a.title}</p>
@@ -698,7 +708,8 @@ function FinanceList({ title, direction, icon: Icon, tone, items, finalTotal, pe
                     {counted ? '已计入汇总' : a.status === '已拒绝' ? '已拒绝' : '未计入汇总'}
                   </span>
                 </div>
-              </div>
+                {steps.length > 0 && <div className="mt-2"><ApprovalTimeline steps={steps} compact /></div>}
+              </button>
             );
           })}
         </div>

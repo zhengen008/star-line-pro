@@ -127,6 +127,9 @@ export default function ApprovalManagement() {
       qc.invalidateQueries({ queryKey: ['project'] });
       qc.invalidateQueries({ queryKey: ['execution-sheets'] });
       qc.invalidateQueries({ queryKey: ['execution-items'] });
+      qc.invalidateQueries({ queryKey: ['project-acceptances'] });
+      qc.invalidateQueries({ queryKey: ['all-acceptances'] });
+      qc.invalidateQueries({ queryKey: ['overdue-acceptances'] });
       setNotifications(n => [{ id: Date.now(), msg: notifMsg, time: new Date().toLocaleString('zh-CN'), read: false }, ...n]);
     } catch (e) {
       console.error('applyApprovalDecision failed:', e);

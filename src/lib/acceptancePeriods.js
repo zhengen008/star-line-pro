@@ -1,5 +1,5 @@
 /**
- * 验收期次：按结算方式把项目起止区间切成自然月 / 季 / 半年 / 年，或整期一次验收。
+ * 验收期次：从项目开始日按结算周期往后推（月 / 季 / 半年 / 年），或整期一次验收。
  * 纯函数，无外部依赖（供 node --test 直接加载）。
  */
 
@@ -28,11 +28,18 @@ const fmt = ({ y, m, d }) => `${y}-${pad(m)}-${pad(d)}`;
 const toKey = ({ y, m, d }) => y * 10000 + m * 100 + d;
 const lastDayOfMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
 
-function labelFor(cycle, y, startMonth) {
-  if (cycle === 'month') return `${y}年${startMonth}月`;
-  if (cycle === 'quarter') return `${y} Q${(startMonth - 1) / 3 + 1}`;
-  if (cycle === 'half') return `${y}${startMonth === 1 ? '上' : '下'}半年`;
-  return `${y}年度`;
+function addMonths(date, months) {
+  let y = date.y;
+  let m = date.m + months;
+  while (m > 12) { m -= 12; y += 1; }
+  while (m < 1) { m += 12; y -= 1; }
+  return { y, m, d: Math.min(date.d, lastDayOfMonth(y, m)) };
+}
+
+function prevDay(date) {
+  const dt = new Date(Date.UTC(date.y, date.m - 1, date.d));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate() };
 }
 
 function splitAmount(total, n) {
@@ -53,18 +60,14 @@ export function buildAcceptancePeriods({ startDate, endDate, paymentMethod, cont
     ranges.push({ label: '全周期', from: start, to: end });
   } else {
     const len = CYCLE_MONTHS[cycle];
-    let y = start.y;
-    let blockStart = Math.floor((start.m - 1) / len) * len + 1;
-    let from = start;
-    while (true) {
-      const blockEndMonth = blockStart + len - 1;
-      const blockEnd = { y, m: blockEndMonth, d: lastDayOfMonth(y, blockEndMonth) };
-      const to = toKey(blockEnd) < toKey(end) ? blockEnd : end;
-      ranges.push({ label: labelFor(cycle, y, blockStart), from, to });
-      if (to === end) break;
-      blockStart += len;
-      if (blockStart > 12) { blockStart = 1; y += 1; }
-      from = { y, m: blockStart, d: 1 };
+    for (let i = 1; i <= 480; i += 1) {
+      const from = i === 1 ? start : addMonths(start, (i - 1) * len);
+      if (toKey(from) > toKey(end)) break;
+      const naturalEnd = prevDay(addMonths(start, i * len));
+      const to = toKey(naturalEnd) < toKey(end) ? naturalEnd : end;
+      if (toKey(to) < toKey(from)) break;
+      ranges.push({ label: `第${i}期`, from, to });
+      if (toKey(to) >= toKey(end)) break;
     }
   }
 
@@ -96,4 +99,60 @@ export function summarizeAcceptances(rows = []) {
     receivedAmount,
     unreceivedAmount: Math.max(0, round2(acceptedAmount - receivedAmount)),
   };
+}
+
+const OVERDUE_MESSAGE = '项目超过回款日期，未收到回款！';
+
+export function isCollectionOverdue(row, today) {
+  const expected = String(row?.expected_received_date || '').slice(0, 10);
+  const day = String(today || '').slice(0, 10);
+  if (!expected || !day || expected >= day) return false;
+  if (row.status !== '已验收' || row.invoice_status !== '已开票') return false;
+  const received = Number(row.received_amount);
+  return !(Number.isFinite(received) && received > 0);
+}
+
+export function listOverdueCollections(projects, acceptances, { today, userName, isAdmin } = {}) {
+  const visible = new Map();
+  for (const project of projects || []) {
+    if (!project || project.is_deleted) continue;
+    if (isAdmin || project.manager === userName) visible.set(project.id, project);
+  }
+  const items = [];
+  for (const row of acceptances || []) {
+    const project = visible.get(row.project_id);
+    if (!project || !isCollectionOverdue(row, today)) continue;
+    items.push({
+      projectId: project.id,
+      projectName: project.name,
+      acceptanceId: row.id,
+      periodLabel: row.period_label,
+      expectedDate: String(row.expected_received_date).slice(0, 10),
+      message: OVERDUE_MESSAGE,
+    });
+  }
+  return items;
+}
+
+export function validateAcceptanceInvoiceRequest({
+  status,
+  acceptedAmount,
+  requestInvoice,
+  invoiceType,
+  invoiceAmount,
+  pendingApproval,
+} = {}) {
+  if (!requestInvoice) return { ok: true };
+  if (pendingApproval) return { ok: false, error: '开票审批进行中，不能再次申请' };
+  if (status !== '已验收') return { ok: false, error: '未验收不能申请开票' };
+  if (!(Number(acceptedAmount) > 0)) return { ok: false, error: '请填写大于 0 的验收金额' };
+  if (invoiceType !== '普票' && invoiceType !== '专票') return { ok: false, error: '请选择发票类型' };
+  if (!(Number(invoiceAmount) > 0)) return { ok: false, error: '请填写开票金额' };
+  return { ok: true };
+}
+
+export function invoiceUiStatus(row, approval) {
+  if (row?.invoice_status === '已开票') return '已开票';
+  if (approval && (approval.status === '待审核' || approval.status === '审核中')) return '审批中';
+  return '未开票';
 }

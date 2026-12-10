@@ -184,6 +184,22 @@ export async function applyApprovalDecision({
     }
   }
 
+  if ((target.type === 'invoice' || target.type_label === '开票申请') && action === true && newStatus === '已通过') {
+    try {
+      const fields = JSON.parse(target.fields || '{}');
+      if (fields.acceptance_id) {
+        const amount = Number(target.amount) || Number(fields['含税金额']) || null;
+        await apiClient.entities.ProjectAcceptance.update(fields.acceptance_id, {
+          invoice_status: '已开票',
+          invoice_amount: amount,
+          invoice_date: new Date().toLocaleDateString('sv-SE'),
+        });
+      }
+    } catch (e) {
+      console.error('sync acceptance invoice failed:', e);
+    }
+  }
+
   try {
     await apiClient.functions.invoke('onApprovalChange', {
       event: { type: 'update', entity_id: target.id },
