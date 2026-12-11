@@ -8,6 +8,7 @@ import {
   listOverdueCollections,
   validateAcceptanceInvoiceRequest,
   invoiceUiStatus,
+  acceptancePlanMatches,
 } from './acceptancePeriods.js';
 
 describe('resolveAcceptanceCycle', () => {
@@ -44,6 +45,19 @@ describe('buildAcceptancePeriods', () => {
     assert.deepEqual(rows.map((r) => [r.period_label, r.period_start, r.period_end]), [
       ['第1期', '2026-08-20', '2027-08-19'],
       ['第2期', '2027-08-20', '2028-03-01'],
+    ]);
+  });
+
+  it('splits one contract year of quarterly payment into four periods', () => {
+    const rows = buildAcceptancePeriods({
+      startDate: '2026-12-11', endDate: '2027-12-10', paymentMethod: '季度付款', contractAmount: 0,
+    });
+    assert.equal(rows.length, 4);
+    assert.deepEqual(rows.map((r) => [r.period_start, r.period_end]), [
+      ['2026-12-11', '2027-03-10'],
+      ['2027-03-11', '2027-06-10'],
+      ['2027-06-11', '2027-09-10'],
+      ['2027-09-11', '2027-12-10'],
     ]);
   });
 
@@ -208,6 +222,23 @@ describe('validateAcceptanceInvoiceRequest', () => {
     assert.equal(validateAcceptanceInvoiceRequest({ ...ready, acceptedAmount: 0 }).error, '请填写大于 0 的验收金额');
     assert.equal(validateAcceptanceInvoiceRequest({ ...ready, invoiceType: '' }).error, '请选择发票类型');
     assert.equal(validateAcceptanceInvoiceRequest({ ...ready, invoiceAmount: 0 }).error, '请填写开票金额');
+  });
+});
+
+describe('acceptancePlanMatches', () => {
+  it('rejects a calendar split that does not follow the contract dates', () => {
+    const expected = buildAcceptancePeriods({
+      startDate: '2026-12-11', endDate: '2027-12-10', paymentMethod: '季度付款',
+    });
+    const calendar = [
+      { period_start: '2026-12-11', period_end: '2026-12-31' },
+      { period_start: '2027-01-01', period_end: '2027-03-31' },
+      { period_start: '2027-04-01', period_end: '2027-06-30' },
+      { period_start: '2027-07-01', period_end: '2027-09-30' },
+      { period_start: '2027-10-01', period_end: '2027-12-10' },
+    ];
+    assert.equal(acceptancePlanMatches(calendar, expected), false);
+    assert.equal(acceptancePlanMatches(expected, expected), true);
   });
 });
 

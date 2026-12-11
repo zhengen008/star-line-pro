@@ -1,7 +1,7 @@
 /**
  * AcceptanceSection - 项目详情 · 验收与回款（按结算方式生成的期次，逐期登记验收 / 开票 / 回款）
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { ClipboardCheck, RefreshCw, Loader2, X } from 'lucide-react';
 import { api } from '@/api/client';
@@ -13,6 +13,8 @@ import {
   isCollectionOverdue,
   validateAcceptanceInvoiceRequest,
   invoiceUiStatus,
+  acceptancePlanMatches,
+  buildAcceptancePeriods,
 } from '@/lib/acceptancePeriods';
 import { cn } from '@/lib/utils';
 import {
@@ -217,8 +219,28 @@ export default function AcceptanceSection({ project, acceptances, canManage, app
   const qc = useQueryClient();
   const { currentUserName } = useAuth();
   const [editing, setEditing] = useState(null);
+  const syncing = useRef(false);
   const hasAccepted = acceptances.some((r) => r.status === '已验收');
   const hasDates = !!project.start_date && !!project.end_date;
+
+  useEffect(() => {
+    if (!project?.id || !hasDates || hasAccepted || acceptances.length === 0 || syncing.current) return;
+    const expected = buildAcceptancePeriods({
+      startDate: project.start_date,
+      endDate: project.end_date,
+      paymentMethod: project.payment_method,
+      contractAmount: project.contract_amount,
+    });
+    if (expected.length === 0 || acceptancePlanMatches(acceptances, expected)) return;
+    syncing.current = true;
+    regenerateAcceptancePeriods(project)
+      .then(() => {
+        qc.invalidateQueries({ queryKey: ['project-acceptances', project.id] });
+        qc.invalidateQueries({ queryKey: ['all-acceptances'] });
+      })
+      .catch(() => {})
+      .finally(() => { syncing.current = false; });
+  }, [project, acceptances, hasAccepted, hasDates, qc]);
 
   const generateMut = useMutation({
     mutationFn: async (regenerate) => {

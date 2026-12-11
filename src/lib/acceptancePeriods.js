@@ -151,6 +151,11 @@ export function validateAcceptanceInvoiceRequest({
   return { ok: true };
 }
 
+export function acceptancePlanMatches(existing, expected) {
+  if (!Array.isArray(existing) || !Array.isArray(expected) || existing.length !== expected.length) return false;
+  return existing.every((row, i) => row.period_start === expected[i].period_start && row.period_end === expected[i].period_end);
+}
+
 export function invoiceUiStatus(row, approval) {
   if (row?.invoice_status === '已开票') return '已开票';
   if (approval && (approval.status === '待审核' || approval.status === '审核中')) return '审批中';
